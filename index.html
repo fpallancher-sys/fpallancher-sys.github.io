@@ -94,6 +94,8 @@ li small{display:block;color:var(--muted);font-size:12px}
 .note{color:var(--muted);font-size:12px;margin-top:14px}
 .note a{color:var(--accent)}
 .note.bad{color:var(--ask)}
+#talkNote.bad{font-size:1.05rem;text-align:center}
+#ask{display:block;text-align:center;font-style:italic;overflow-wrap:anywhere}#ask:empty{display:none}
 nav{align-self:center;display:flex;gap:4px;padding:6px;border-radius:999px}
 nav a{display:flex;align-items:center;gap:10px;padding:8px 22px 8px 14px;border-radius:999px;color:var(--muted);text-decoration:none;font-weight:600}
 nav a svg{width:28px;height:28px;flex:none}
@@ -165,7 +167,9 @@ html{overflow-x:hidden}
 <button type="button" id="core" data-state="idle" aria-label="Jarvis"><canvas id="orb3d" aria-hidden="true"></canvas><b>JARVIS</b></button>
 <p id="coreState" role="status"></p>
 <p class="live" id="live" hidden><button type="button" id="liveBtn" aria-pressed="false">Talk to Jarvis</button> <span>Tap once, then just talk.</span></p>
-<form id="askForm"><input type="text" id="ask" maxlength="500" placeholder="Ask about your day" aria-label="Question for Jarvis" autocomplete="off"><button type="button" id="mic" hidden>Talk</button><button id="send">Ask</button></form>
+<p class="note" id="talkNote" role="status"></p>
+<output id="ask" aria-label="What Jarvis heard" aria-live="off"></output>
+<div class="voices"><button type="button" id="mic" hidden>Talk</button></div>
 <div class="voices" id="quick" hidden><button type="button" data-ask="Give me my briefing: today's events, what is overdue or due soon, and any email that needs me. Put the full list on screen.">Brief me</button><button type="button" data-ask="Plan my day around my events and open tasks. Put the plan with times on screen.">Plan my day</button><button type="button" id="quickMail" data-ask="Which of my recent emails need a reply from me, and why? Put the list on screen.">Who needs a reply?</button></div>
 <div class="voices" id="study" hidden><button type="button" data-ask="What is overdue or due soon, and what should I start first? Put the full list on screen.">What's due?</button><button type="button" data-ask="Plan my study week around my classes and deadlines. Put the plan by day on screen, and ask me before adding any of it to my tasks.">Plan my week</button><button type="button" data-ask="Help me with internships: look at my internship tasks and tell me the next step. If I have not said what field and city I want, ask me.">Internships</button></div>
 <p class="note bad" id="noai" hidden></p>
@@ -174,7 +178,6 @@ html{overflow-x:hidden}
 <ul id="links"></ul>
 <div id="pending" aria-live="polite"></div>
 <div class="voices" id="voices"><button type="button" id="hush" hidden>Stop</button></div>
-<p class="note" id="talkNote" role="status"></p>
 <div class="song"><input type="file" id="songFile" accept="audio/*" aria-label="Entrance song" hidden><button type="button" id="songPick">Choose entrance song</button><button type="button" id="songOff" hidden>Remove</button><button type="button" id="musicOn" aria-pressed="true">Entrance music: on</button><span id="songName"></span></div>
 <p class="note"><a href="https://open.spotify.com/search/AC%2FDC%20Back%20in%20Black" target="_blank" rel="noopener" id="ost">Back in Black (AC/DC) on Spotify</a></p></section>
 <div class="col">
@@ -340,11 +343,12 @@ const extra=who()==="mateo"?{cat:$("cat").value,due:$("due").value}:{};$("due").
 save({...extra,id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),who:who(),text,done:false,at:Date.now()})};
 let ai=null,tts=null,ear=null,turn=0;
 // Hands-free talk: listen, answer aloud, listen again. "rec" is the open recognition, "spoken" ends the current reading.
-const Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;
-let live=false,rec=null,noMic=!Recognition,heard=false,silences=0,spoken=null,talked=[];
-function mode(m){$("core").dataset.state=m;$("coreState").textContent={idle:"Tap the circle",listening:live?"Listening, go ahead":"Listening… tap to send",thinking:"Thinking…",speaking:live?"Speaking… tap to interrupt":"Speaking…"}[m]}
+// There is no typing: questions are only spoken (Frederic, 2026-12-25).
+let Recognition=window.SpeechRecognition||window.webkitSpeechRecognition||window.JARVIS?.Recognition;
+let busy=false,live=false,rec=null,noMic=!Recognition,heard=false,silences=0,spoken=null,talked=[];
+function mode(m){$("core").dataset.state=m;$("coreState").textContent={idle:noMic&&!ear?"Tap the circle":"Tap the circle and talk",listening:live?"Listening, go ahead":"Listening… tap to send",thinking:"Thinking…",speaking:live?"Speaking… tap to interrupt":"Speaking…"}[m]}
 const talkNote=(t,bad)=>{$("talkNote").textContent=t;$("talkNote").classList.toggle("bad",!!bad)};
-function resetTalk(){liveEnd();talked=[];awaiting=null;pending=[];links=[];showLinks();$("details").hidden=true;mode("idle");$("answer").hidden=true;$("answer").textContent="";$("ask").value="";$("send").disabled=false;talkNote("");ear?.stop().catch(()=>{});desk()}
+function resetTalk(){liveEnd();talked=[];awaiting=null;pending=[];links=[];showLinks();$("details").hidden=true;mode("idle");$("answer").hidden=true;$("answer").textContent="";$("ask").value="";busy=false;talkNote("");ear?.stop().catch(()=>{});desk()}
 const synth=window.speechSynthesis;
 const MEN=["daniel","arthur","google uk english male","ryan","george","oliver","thomas"];
 function gbVoice(){
@@ -386,13 +390,13 @@ const o=await tool("creative_execute_sandbox",{description:"Hand the spoken answ
 if(o.status!=="done"||o.exit_code||o.stdout_truncated||o.stderr_truncated)throw new Error("sound not returned");
 return[unpack(o.stdout),unpack(o.stderr)]}));
 return new Blob(parts.flat()).arrayBuffer()}
-function say(text){
+function say(text,plain){
 hush();stopSong();
 return new Promise(end=>{spoken=end;const wanted=()=>spoken===end;
-$("hush").hidden=false;speak(text,wanted).then(()=>{if(wanted())hush()})})}
-async function speak(text,wanted){
-const sorry=labs?"Nathaniel is not available now. ":"";
-if(labs)try{
+$("hush").hidden=false;speak(text,wanted,plain).then(()=>{if(wanted())hush()})})}
+async function speak(text,wanted,plain){ // plain: the device voice at once, for problems
+const sorry=labs&&!plain?"Nathaniel is not available now. ":"";
+if(labs&&!plain)try{
 mode("thinking");let late;const giveUp=new Promise((_,no)=>{late=setTimeout(()=>no(new Error("too slow")),25000)});
 let open=true;
 const got=await Promise.race([nathaniel(text,()=>open&&wanted()),giveUp]).finally(()=>{open=false;clearTimeout(late)});
@@ -407,9 +411,9 @@ console.warn("Nathaniel:",e.code||"",e.message)}
 await voices();if(!wanted())return;
 const found=gbVoice();
 if(found){const u=new SpeechSynthesisUtterance(text);u.voice=found.v;u.lang="en-GB";u.rate=.92;u.pitch=.9;
-mode("speaking");talkNote(sorry+"Voice: "+found.v.name);
+mode("speaking");if(!plain)talkNote(sorry+"Voice: "+found.v.name);
 return Promise.race([new Promise(ok=>{u.onend=u.onerror=ok;synth.speak(u)}),pause(5000+text.length*130)])} // some browsers never report the end
-if(!tts){talkNote("This device has no British voice. The answer is on screen.",true);return}
+if(!tts){if(!plain)talkNote("This device has no British voice. The answer is on screen.",true);return}
 try{await tts.speak(text.slice(0,2000),{voice:"rounded",language:"en"})}catch(e){if(wanted()&&e.code!=="stopped")talkNote("I could not read it aloud. The answer is on screen.",true)}}
 // Recorded with the ElevenLabs voice Nathaniel: "Good day, Mateo. Jarvis at your service." and "Good day, sir. Jarvis at your service. How may I help?"
 const GREET={mateo:"Good day, Mateo. Jarvis at your service.",frederic:"Good day, sir. Jarvis at your service. How may I help?"};
@@ -418,11 +422,11 @@ const HELLO={};
 const THEME="";
 const raw=s=>Uint8Array.from(atob(s),x=>x.charCodeAt(0));
 async function hello(){
-const text=GREET[who()],made=HELLO[who()]?null:await window.JARVIS?.speak(text,true).catch(()=>null);if(!HELLO[who()]&&!made)return say(text);
+const text=GREET[who()],made=HELLO[who()]?null:await window.JARVIS?.speak(text,true).catch(()=>null);if(!HELLO[who()]&&!made)return say(text).then(wake);
 hush();if(playing)playing.g.gain.setTargetAtTime(.15,playing.c.currentTime,.2);
 try{sound();const src=nat=ac.createBufferSource(),up=()=>{if(playing)playing.g.gain.setTargetAtTime(.7,playing.c.currentTime,.4)};
 mode("speaking");src.buffer=await ac.decodeAudioData(made||raw(HELLO[who()]).buffer);if(nat!==src)return up();
-src.connect(ac.destination);src.onended=()=>{up();if(nat===src){nat=null;mode("idle")}};src.start()}catch(e){nat=null;mode("idle");talkNote("I could not play the recording.",true)}}
+src.connect(ac.destination);src.onended=()=>{up();if(nat===src){nat=null;mode("idle");wake()}};src.start()}catch(e){nat=null;mode("idle");talkNote("I could not play the recording.",true)}}
 // Secretary. Jarvis changes tasks and notes by itself, because those are easy to undo. Anything that reaches the
 // calendar or the mailbox waits on a card for a yes; mail is only ever saved as a draft, never sent.
 // Calendar and mail are Frederic's account, so Mateo's screen gets neither.
@@ -507,17 +511,19 @@ return offer({title:"Email draft",yes:"Save draft in Gmail",lines:["To: "+(to.jo
 run:()=>use2(MAIL,"create_draft",{to,subject:i.subject,body:i.body,...(i.reply_to_message?{replyToMessageId:i.reply_to_message}:{})})})}));
 return list.slice(0,hands)}
 const YES=/^(yes|yeah|yep|sure|confirm|go ahead|do it)[\s,.!]*(please|sir|jarvis|go ahead|do it|add it|save it|move it|confirm)?[\s,.!]*$/i,NO=/^(no|nope|cancel|don'?t|leave it)[\s,.!]*(thanks|thank you|please|jarvis|do it|cancel it)?[\s,.!]*$/i;
+const PROBLEM={not_granted:"Jarvis is not allowed to answer. Turn it on in the page permissions.",rate_limited:"Too many questions in a row. Wait a moment.",
+no_key:"I heard you, but the Claude key is missing in Supabase.",claude_failed:"I heard you, but Claude did not answer. Check the Claude key and its credit."};
 async function ask(){
 const q=$("ask").value.trim();if(!q||!ai||!ready)return;
 stopListening();
 const p=who(),mine=++turn,still=()=>mine===turn,card=awaiting;awaiting=null;
-const reply=async text=>{$("answer").hidden=false;$("answer").textContent=text;$("send").disabled=false;$("ask").value="";talked=[...talked,{question:q,answer:text}].slice(-6);await say(text);if(live&&still())listen()};
+const reply=async text=>{$("answer").hidden=false;$("answer").textContent=text;busy=false;$("ask").value="";talked=[...talked,{question:q,answer:text}].slice(-6);await say(text);if(live&&still())listen()};
 if(card&&pending.includes(card)&&(YES.test(q)||NO.test(q))){
 if(NO.test(q)){drop(card);return reply("Very well. I have left it.")}
-mode("thinking");$("send").disabled=true;const done=await approve(card);if(!still())return;return reply(done)}
+mode("thinking");busy=true;const done=await approve(card);if(!still())return;return reply(done)}
 (q.match(ADDRESS)||[]).forEach(a=>known.add(a.toLowerCase()));
 const tasks=todos.filter(t=>t.who===p).map(t=>({id:t.id,task:t.text,done:t.done,due:t.due||null,section:p==="mateo"?SECTIONS[section(t)]:null}));
-mode("thinking");$("send").disabled=true;$("answer").hidden=false;$("answer").textContent="Thinking…";$("details").hidden=true;links=[];showLinks();talkNote("");
+mode("thinking");busy=true;$("answer").hidden=false;$("answer").textContent="Thinking…";$("details").hidden=true;links=[];showLinks();talkNote("");
 const made=[];let seen=0,cut=0; // the answer is what comes after the last tool; earlier text is Jarvis thinking aloud
 asking?.abort();asking=new AbortController();
 const tools=hands?toolbox(p,still,made,()=>{cut=seen}):[];
@@ -534,38 +540,49 @@ Things to remember: ${JSON.stringify(notes.filter(n=>n.who===p).map(n=>n.text))}
 Earlier in this conversation: ${JSON.stringify(talked)}
 Request: ${q}`,{signal:asking.signal,onText:({text})=>{seen=text.length},...(tools.length?{tools}:{cache:false})});
 if(!still())return;awaiting=made.length===1&&!made[0].href?made[0]:null;await reply(text.slice(cut).trim()||text.trim())}
-catch(e){if(!still())return;liveEnd();$("answer").hidden=true;talkNote(e.code==="not_granted"?"Jarvis is not allowed to answer. Turn it on in the page permissions.":e.code==="rate_limited"?"Too many questions in a row. Wait a moment.":"I could not answer. Try again.",true)}
-if(still())$("send").disabled=false}
+catch(e){if(!still())return;console.warn("Answer:",e.code||"",e.message);liveEnd(PROBLEM[e.code]||(window.JARVIS&&!e.code?"I cannot reach my server. Check the connection and try again.":"I could not answer. Try again."),true);$("answer").hidden=true}
+if(still())busy=false}
 function stopListening(){const r=rec;rec=null;r?.abort()}
-function liveEnd(note,bad){live=false;turn++;asking?.abort();stopListening();hush();$("send").disabled=false;if($("answer").textContent==="Thinking…")$("answer").hidden=true;paintLive();if(note)talkNote(note,bad)}
-function liveStart(){stopSong();greeted=true;live=true;silences=0;turn++;hush();unlock();talkNote("");paintLive();listen()}
-function listen(){
+function liveEnd(note,bad){live=false;turn++;asking?.abort();stopListening();hush();busy=false;if($("answer").textContent==="Thinking…")$("answer").hidden=true;paintLive();if(note){talkNote(note,bad);if(bad)say(note,true)}}
+function liveStart(auto){stopSong();greeted=true;live=true;silences=0;turn++;hush();unlock();talkNote("");paintLive();listen(auto===true)}
+// Standalone site: once the greeting and the music end, Jarvis listens without a tap where the browser allows it.
+let woken=false;
+function wake(tries=0){
+if(!window.JARVIS||live||woken||noMic||document.hidden||tries>60)return;
+if(playing||!ai||!ready||busy||spoken||nat)return void setTimeout(()=>wake(tries+1),1000);
+woken=true;liveStart(true)}
+function listen(auto){
 stopListening();
-const r=rec=new Recognition();let text="",error="";r.lang="en-US";r.interimResults=true;$("ask").value="";
-r.onresult=e=>{text=Array.from(e.results,x=>x[0].transcript).join(" ").trim();$("ask").value=text};
+const r=rec=new Recognition();let text="",error="",timer;r.lang="en-US";r.interimResults=true;$("ask").value="";
+// Safari may never say that the person has finished, so a pause ends the question. JARVIS.Recognition does its own timing.
+const wait=ms=>{clearTimeout(timer);if(!r.own)timer=setTimeout(()=>{if(rec!==r)return;try{r.stop?.()}catch(e){}timer=setTimeout(()=>{if(rec===r){r.onend();r.abort()}},1200)},ms)};
+r.onresult=e=>{text=Array.from(e.results,x=>x[0].transcript).join(" ").trim();$("ask").value=text;wait(1800)};
 r.onerror=e=>{error=e.error};
-r.onend=()=>{if(rec!==r)return;rec=null;
+r.onend=()=>{clearTimeout(timer);if(rec!==r)return;rec=null;
 if(text){silences=0;heard=true;$("ask").value=text;ask();return}
 if(error==="not-allowed"||error==="service-not-allowed"){
-if(ear&&window.JARVIS){noMic=true;return liveEnd("Tap Talk, speak, and tap Send.")}
+if(auto)return liveEnd("Tap the circle and talk.");
 if(heard)return liveEnd("The browser paused the microphone. Tap the circle to go on.");
-noMic=true;return liveEnd("I am not allowed to use the microphone. Allow it in the browser and reload the page.",true)}
-if(error&&error!=="no-speech"&&error!=="aborted")return liveEnd("I could not use the microphone. Try again or type the question.",true);
-if(++silences>1)return liveEnd("I did not hear you. Tap the circle to go on.");
+if(window.JARVIS?.Recognition&&Recognition!==JARVIS.Recognition){Recognition=JARVIS.Recognition;return listen()} // record instead
+noMic=!window.JARVIS;return liveEnd("I am not allowed to use the microphone. Allow it for this site in the browser settings and reload the page.",true)}
+if(error==="no_key")return liveEnd("This browser does not turn speech into text. On a Mac, open System Settings, Keyboard, turn on Dictation, and reload the page.",true);
+if(error==="audio-capture")return liveEnd("I cannot find a microphone on this device.",true);
+if(error&&error!=="no-speech"&&error!=="aborted")return liveEnd("I could not use the microphone. Tap the circle to try again.",true);
+if(++silences>5)return liveEnd("I stopped listening. Tap the circle to go on.");
 setTimeout(()=>{if(live&&!rec&&$("core").dataset.state==="listening")listen()},250)};
-mode("listening");
-try{r.start()}catch(e){rec=null;liveEnd("I could not use the microphone. Try again.",true)}}
+mode("listening");wait(15000);
+try{r.start()}catch(e){rec=null;clearTimeout(timer);liveEnd("I could not use the microphone. Try again.",true)}}
 function paintLive(){
 const can=!!ai&&!noMic;$("live").hidden=!can;
 $("liveBtn").textContent=live?"End conversation":"Talk to Jarvis";$("liveBtn").setAttribute("aria-pressed",live);
 $("live").querySelector("span").textContent="Tap once, then just talk.";
 $("mic").hidden=!ear||can;$("noai").hidden=can||!!ai&&!!ear;
-$("noai").textContent=ai?"I cannot use the microphone here. Open this page in Safari or Chrome to talk, or type your question.":"I cannot answer questions in this view."}
+$("noai").textContent=ai?"I cannot use the microphone here. Open this page in Safari or Chrome to talk.":"I cannot answer questions in this view."}
 $("liveBtn").onclick=()=>live?liveEnd():liveStart();
-document.addEventListener("visibilitychange",()=>{if(document.hidden&&live)liveEnd()});
-const command=q=>{if($("send").disabled||!ai||!ready)return;unlock();$("ask").value=q;ask()};
+let left=false; // the page was hidden in the middle of a conversation
+document.addEventListener("visibilitychange",()=>{if(document.hidden){left=live;if(live)liveEnd()}else if(left&&window.JARVIS&&!live)liveStart(true)});
+const command=q=>{if(busy||!ai||!ready)return;woken=true;unlock();$("ask").value=q;ask()};
 document.querySelectorAll("#quick button,#study button").forEach(b=>b.onclick=()=>command(b.dataset.ask));
-$("askForm").onsubmit=e=>{e.preventDefault();unlock();ask()};
 $("hush").onclick=hush;
 // Original start-up sound made here with oscillators: a rising sweep, then a bright chord.
 function intro(){
@@ -586,10 +603,10 @@ $("mic").onclick=()=>{
 unlock();
 if(ear.active()){ear.stop().then(ask).catch(()=>{});return}
 $("ask").value="";hush();
-ear.start({language:"en"}).catch(e=>{if(e.code!=="stopped")talkNote("I could not use the microphone. You can type the question.",true)})};
+ear.start({language:"en"}).catch(e=>{if(e.code!=="stopped")talkNote("I could not use the microphone. Tap Talk to try again.",true)})};
 async function connectVoice(){
 const use=n=>window.claude?.use?window.claude.use(n).catch(()=>null):Promise.resolve(null);
-use("sample").then(x=>{ai=x;$("askForm").hidden=!x;desk();paintLive();if(!x)return;openNotes();openHands();
+use("sample").then(x=>{ai=x;desk();paintLive();if(!x)return;openNotes();openHands();
 use("tts").then(t=>{tts=t;if(!t)return;
 t.onState(({state})=>{if(rec)return;$("hush").hidden=state==="idle"&&!synth?.speaking;if(!synth?.speaking)mode(state==="idle"?"idle":"speaking")})});
 use("dictation").then(d=>{ear=d;paintLive();if(!d)return;

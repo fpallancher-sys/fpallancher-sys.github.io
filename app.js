@@ -95,28 +95,46 @@
   };
   cfg.events = async (from, to) => (await server("events", { from: from.toISOString(), to: to.toISOString() })).json();
 
-  // Where the browser cannot turn speech into text (an iPhone home-screen app, for one): record, then send.
-  function dictation() {
-    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return null;
-    let recorder = null, final = () => {}, state = () => {};
-    return {
-      onFinal: f => { final = f; }, onState: f => { state = f; }, active: () => !!recorder,
-      async start() {
-        const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
-        recorder = new MediaRecorder(mic); recorder.parts = []; recorder.mic = mic;
-        recorder.ondataavailable = e => recorder?.parts.push(e.data);
-        recorder.start(); state({ state: "listening" });
-      },
-      async stop() {
-        const r = recorder; if (!r) return;
-        const ended = new Promise(ok => (r.onstop = ok));
-        r.stop(); await ended; recorder = null; r.mic.getTracks().forEach(t => t.stop());
-        state({ state: "idle" });
-        const { text } = await (await server("hear", new Blob(r.parts, { type: r.mimeType || "audio/mp4" }))).json();
-        final({ text });
-      },
-    };
-  }
+  // Where the browser does not turn speech into text: record one question, notice when it ends, and have it written down.
+  // It has the shape of the browser's own SpeechRecognition. Silence is never sent.
+  cfg.longest = 30000;
+  cfg.Recognition = navigator.mediaDevices?.getUserMedia && window.MediaRecorder ? class {
+    own = true;
+    async start() {
+      try { this.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+      catch (e) { return this.end(e.name === "NotAllowedError" ? "not-allowed" : "audio-capture"); }
+      if (this.over) return this.close();
+      const ears = this.ears = new (window.AudioContext || window.webkitAudioContext)(), meter = ears.createAnalyser();
+      ears.resume().catch(() => {});
+      ears.createMediaStreamSource(this.mic).connect(meter);
+      const wave = new Uint8Array(meter.fftSize), began = Date.now(), parts = [];
+      const recorder = this.recorder = new MediaRecorder(this.mic);
+      recorder.ondataavailable = e => parts.push(e.data);
+      recorder.onstop = () => this.send(new Blob(parts, { type: recorder.mimeType || "audio/mp4" }));
+      recorder.start();
+      let floor = .01, loud = 0, last = 0;
+      this.timer = setInterval(() => {
+        meter.getByteTimeDomainData(wave);
+        const level = Math.sqrt(wave.reduce((t, x) => t + ((x - 128) / 128) ** 2, 0) / wave.length), now = Date.now();
+        if (level > Math.max(.015, floor * 3)) { if (++loud > 1) last = now; } else { loud = 0; floor = floor * .95 + level * .05; }
+        if (last ? now - last > 1300 || now - began > cfg.longest : now - began > 12000) { this.spoke = !!last; this.stop(); }
+      }, 60);
+    }
+    stop() { clearInterval(this.timer); if (this.recorder?.state === "recording") this.recorder.stop(); }
+    abort() { this.over = true; this.stop(); this.close(); }
+    close() { this.mic?.getTracks().forEach(t => t.stop()); this.ears?.close().catch(() => {}); this.ears = null; }
+    end(error) { this.close(); if (this.over) return; this.over = true; if (error) this.onerror({ error }); this.onend(); }
+    async send(sound) {
+      this.close();
+      if (this.over) return;
+      if (!this.spoke) return this.end("no-speech");
+      try {
+        const { text } = await (await server("hear", sound)).json();
+        if (!this.over && text) this.onresult({ results: [[{ transcript: text }]] });
+        this.end(text ? "" : "no-speech");
+      } catch (e) { this.end(e.code === "no_key" ? "no_key" : "hear_failed"); }
+    }
+  } : null;
 
   function calendarButton() {
     const note = document.getElementById("calNote");
@@ -156,7 +174,7 @@
     } };
   }
 
-  const parts = { db: () => signedIn, sample: () => sample, dictation };
+  const parts = { db: () => signedIn, sample: () => sample };
   window.claude = { use: async name => (parts[name] ? parts[name]() : null) };
   start();
 })();
