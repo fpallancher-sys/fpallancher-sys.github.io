@@ -554,7 +554,7 @@ function stopListening(){const r=rec;rec=null;r?.abort()}
 function liveEnd(note,bad){live=false;turn++;asking?.abort();stopListening();hush();busy=false;paintLive();if(note){talkNote(note,bad);if(bad)say(note,true)}}
 function liveStart(auto){stopSong();greeted=true;live=true;silences=0;turn++;hush();unlock();talkNote("");paintLive();listen(auto===true)}
 // Standalone site: once the greeting and the music end, Jarvis listens without a tap where the browser allows it.
-let woken=false;
+let woken=false,refusal=""; // refusal: what the browser said when it would not turn speech into text
 function wake(tries=0){
 if(!window.JARVIS||live||woken||noMic||document.hidden||tries>60)return;
 if(playing||!ai||!ready||busy||spoken||nat)return void setTimeout(()=>wake(tries+1),1000);
@@ -565,7 +565,7 @@ const r=rec=new Recognition();let text="",error="",timer;r.lang="en-US";r.interi
 // Safari may never say that the person has finished, so a pause ends the question. JARVIS.Recognition does its own timing.
 const wait=ms=>{clearTimeout(timer);if(!r.own)timer=setTimeout(()=>{if(rec!==r)return;try{r.stop?.()}catch(e){}timer=setTimeout(()=>{if(rec===r){r.onend();r.abort()}},1200)},ms)};
 r.onresult=e=>{text=Array.from(e.results,x=>x[0].transcript).join(" ").trim();$("ask").value=text;wait(1800)};
-r.onerror=e=>{error=e.error};
+r.onerror=e=>{error=e.error;if(!r.own)refusal=e.error+(e.message?": "+e.message:"")};
 r.onend=()=>{clearTimeout(timer);if(rec!==r)return;rec=null;
 if(text){silences=0;heard=true;$("ask").value=text;ask();return}
 if(error==="not-allowed"||error==="service-not-allowed"){
@@ -573,7 +573,7 @@ if(auto)return liveEnd("Tap the circle and talk.");
 if(heard)return liveEnd("The browser paused the microphone. Tap the circle to go on.");
 if(window.JARVIS?.Recognition&&Recognition!==JARVIS.Recognition){Recognition=JARVIS.Recognition;return listen()} // record instead
 noMic=!window.JARVIS;return liveEnd("I am not allowed to use the microphone. Allow it for this site in the browser settings and reload the page.",true)}
-if(error==="no_key")return liveEnd("This browser does not turn speech into text. On a Mac, open System Settings, Keyboard, turn on Dictation, and reload the page.",true);
+if(error==="no_key")return liveEnd("This browser does not turn speech into text. Open this page in Chrome to talk to me."+(refusal?" ("+refusal+")":""),true);
 if(error==="audio-capture")return liveEnd("I cannot find a microphone on this device.",true);
 if(error&&error!=="no-speech"&&error!=="aborted")return liveEnd("I could not use the microphone. Tap the circle to try again.",true);
 if(++silences>5)return liveEnd("I stopped listening. Tap the circle to go on.");
