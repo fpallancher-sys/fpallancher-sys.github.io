@@ -402,7 +402,7 @@ const src=nat=ac.createBufferSource();src.buffer=buffer;src.connect(ac.destinati
 mode("speaking");talkNote("Voice: Nathaniel");
 await Promise.race([new Promise(ok=>{src.onended=ok;src.start()}),pause(buffer.duration*1000+3000)]);return}
 catch(e){if(!wanted())return;
-if(["not_granted","server_not_connected","needs_reauth","blocked_by_policy","approval_required","consent_required","not_in_manifest"].includes(e.code)||/credit|quota/i.test(e.message))labs=null;
+if(["not_granted","server_not_connected","needs_reauth","blocked_by_policy","approval_required","consent_required","not_in_manifest","no_key","voice_needs_plan"].includes(e.code)||/credit|quota/i.test(e.message))labs=null;
 console.warn("Nathaniel:",e.code||"",e.message)}
 await voices();if(!wanted())return;
 const found=gbVoice();
