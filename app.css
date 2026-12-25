@@ -1,0 +1,10 @@
+#login{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:#02070c;padding:24px}
+#login form{display:flex;flex-direction:column;gap:12px;width:min(320px,100%);text-align:center}
+#login input,#login button{font-size:16px;padding:12px}
+#out{display:block;margin:0 auto 24px;padding:10px 18px}
+nav[hidden]{display:none}
+body{padding-top:env(safe-area-inset-top)}
+#calForm{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+#calForm[hidden]{display:none}
+#calForm input{font-size:16px;padding:10px;min-width:0}
+#calConnect{margin-top:10px}
