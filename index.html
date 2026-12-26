@@ -346,7 +346,7 @@ let ai=null,tts=null,ear=null,turn=0;
 // There is no typing: questions are only spoken (Frederic, 2026-12-25).
 let Recognition=window.SpeechRecognition||window.webkitSpeechRecognition||window.JARVIS?.Recognition;
 let busy=false,live=false,rec=null,noMic=!Recognition,heard=false,silences=0,spoken=null,talked=[];
-function mode(m){$("core").dataset.state=m;$("coreState").textContent={idle:noMic&&!ear?"Tap the circle":"Tap the circle and talk",listening:live?"Listening, go ahead":"Listening… tap to send",thinking:"Thinking…",speaking:live?"Speaking… tap to interrupt":"Speaking…"}[m]}
+function mode(m){$("core").dataset.state=m;$("coreState").textContent={idle:noMic&&!ear?"Tap the circle":"Tap the circle and talk",listening:live?"Listening, go ahead":"Listening… tap to send",thinking:"Thinking…",speaking:live?"Speaking… tap to interrupt":"Speaking…",standby:"Say “Jarvis”"}[m]}
 const talkNote=(t,bad)=>{$("talkNote").textContent=t;$("talkNote").classList.toggle("bad",!!bad)};
 function resetTalk(){liveEnd();talked=[];awaiting=null;pending=[];links=[];showLinks();$("details").hidden=true;mode("idle");$("answer").hidden=true;$("answer").textContent="";$("ask").value="";busy=false;talkNote("");ear?.stop().catch(()=>{});desk()}
 const synth=window.speechSynthesis;
@@ -525,7 +525,7 @@ async function ask(){
 const q=$("ask").value.trim();if(!q||!ai||!ready)return;
 stopListening();
 const p=who(),mine=++turn,still=()=>mine===turn,card=awaiting;awaiting=null;
-const reply=async text=>{$("answer").hidden=true;$("answer").textContent=text;busy=false;$("ask").value="";talked=[...talked,{question:q,answer:text}].slice(-6);await say(text);if(live&&still())listen()};
+const reply=async text=>{$("answer").hidden=true;$("answer").textContent=text;busy=false;$("ask").value="";talked=[...talked,{question:q,answer:text}].slice(-6);await say(text);if(live&&still())listen(false,!!awaiting||/\?\s*$/.test(text))};
 if(card&&pending.includes(card)&&(YES.test(q)||NO.test(q))){
 if(NO.test(q)){drop(card);return reply("Very well. I have left it.")}
 mode("thinking");busy=true;const done=await approve(card);if(!still())return;return reply(done)}
@@ -548,48 +548,75 @@ Things to remember: ${JSON.stringify(notes.filter(n=>n.who===p).map(n=>n.text))}
 Earlier in this conversation: ${JSON.stringify(talked)}
 Request: ${q}`,{signal:asking.signal,onText:({text})=>{seen=text.length},...(tools.length?{tools}:{cache:false})});
 if(!still())return;awaiting=made.length===1&&!made[0].href?made[0]:null;await reply(text.slice(cut).trim()||text.trim())}
-catch(e){if(!still())return;console.warn("Answer:",e.code||"",e.message);liveEnd(PROBLEM[e.code]||(window.JARVIS&&!e.code?"I cannot reach my server. Check the connection and try again.":"I could not answer. Try again."),true);$("answer").hidden=true}
+catch(e){if(!still())return;console.warn("Answer:",e.code||"",e.message);
+const why=PROBLEM[e.code]||(window.JARVIS&&!e.code?"I cannot reach my server. Check the connection and try again.":"I could not answer. Try again.");
+if(live&&byName()){busy=false;talkNote(why,true);await say(why,true);if(live&&still())listen()}else liveEnd(why,true);
+$("answer").hidden=true}
 if(still())busy=false}
 function stopListening(){const r=rec;rec=null;r?.abort()}
-function liveEnd(note,bad){live=false;turn++;asking?.abort();stopListening();hush();busy=false;paintLive();if(note){talkNote(note,bad);if(bad)say(note,true)}}
-function liveStart(auto){stopSong();greeted=true;live=true;silences=0;turn++;hush();unlock();talkNote("");paintLive();listen(auto===true)}
+// Standalone site: like Alexa (Frederic, 2026-12-26). It waits for its name, and what is said without the name is
+// dropped here: not shown, not kept, not sent to Claude. Only with the browser's own recognition: recording would send every sound.
+const NAME=/\b(?:j|dj|y|g|ch)[ae]r?[vb][iu]s\b[\s,.!?:]*/i,ENOUGH=/^(stop|cancel|never ?mind|nothing|be quiet|quiet|thanks|thank you|that'?s all)[\s,.!]*$/i;
+const byName=()=>!!window.JARVIS&&!!Recognition&&Recognition!==JARVIS.Recognition;
+let stopped=false,trips=0; // stopped: turned off by the person or by a problem; trips: recognitions in a row that ended at once
+const tabs=window.JARVIS&&window.BroadcastChannel?new BroadcastChannel("jarvis"):null; // only the last tab opened listens
+if(tabs)tabs.onmessage=()=>{if(live)liveEnd("Jarvis is listening in another tab. Tap the circle to use this one.")};
+function liveEnd(note,bad){if(bad)stopped=true;live=false;turn++;asking?.abort();stopListening();hush();busy=false;paintLive();if(note){talkNote(note,bad);if(bad)say(note,true)}}
+function liveStart(auto){stopSong();greeted=true;live=true;stopped=false;silences=trips=0;turn++;hush();unlock();talkNote("");paintLive();tabs?.postMessage(1);listen(auto===true,auto!==true)}
 // Standalone site: once the greeting and the music end, Jarvis listens without a tap where the browser allows it.
 let woken=false,refusal=""; // refusal: what the browser said when it would not turn speech into text
 function wake(tries=0){
 if(!window.JARVIS||live||woken||noMic||document.hidden||tries>60)return;
 if(playing||!ai||!ready||busy||spoken||nat)return void setTimeout(()=>wake(tries+1),1000);
 woken=true;liveStart(true)}
-function listen(auto){
+function listen(auto,direct){ // direct: a question is expected now, without the name
 stopListening();
+const standby=byName()&&!direct,began=Date.now();let called=false;
 const r=rec=new Recognition();let text="",error="",timer;r.lang="en-US";r.interimResults=true;$("ask").value="";
+if(standby){r.continuous=true;r.maxAlternatives=4}
 // Safari may never say that the person has finished, so a pause ends the question. JARVIS.Recognition does its own timing.
 const wait=ms=>{clearTimeout(timer);if(!r.own)timer=setTimeout(()=>{if(rec!==r)return;try{r.stop?.()}catch(e){}timer=setTimeout(()=>{if(rec===r){r.onend();r.abort()}},1200)},ms)};
-r.onresult=e=>{text=Array.from(e.results,x=>x[0].transcript).join(" ").trim();$("ask").value=text;wait(1800)};
+r.onresult=e=>{
+if(standby){const said=Array.from(e.results,x=>(Array.from(x).find(a=>NAME.test(a.transcript))||x[0]).transcript).join(" "),at=NAME.exec(said);
+trips=0;if(!at){called=false;text="";return}
+if(!called){called=true;mode("listening");talkNote("")}
+text=said.slice(at.index+at[0].length).trim();$("ask").value=text;return wait(text?1800:1200)}
+text=Array.from(e.results,x=>x[0].transcript).join(" ").trim();$("ask").value=text;wait(1800)};
 r.onerror=e=>{error=e.error;if(!r.own)refusal=e.error+(e.message?": "+e.message:"")};
 r.onend=()=>{clearTimeout(timer);if(rec!==r)return;rec=null;
+if(called&&!text){heard=true;const mine=turn;return void say(who()==="mateo"?"Yes, Mateo?":"Yes, sir?",true).then(()=>{if(live&&mine===turn)listen(false,true)})}
+if(byName()&&ENOUGH.test(text)&&!awaiting){$("ask").value="";return listen()}
 if(text){silences=0;heard=true;$("ask").value=text;ask();return}
 if(error==="not-allowed"||error==="service-not-allowed"){
-if(auto)return liveEnd("Tap the circle and talk.");
+if(auto&&!heard)return liveEnd("Tap the circle and talk.");
 if(heard)return liveEnd("The browser paused the microphone. Tap the circle to go on.");
 if(window.JARVIS?.Recognition&&Recognition!==JARVIS.Recognition){Recognition=JARVIS.Recognition;return listen()} // record instead
 noMic=!window.JARVIS;return liveEnd("I am not allowed to use the microphone. Allow it for this site in the browser settings and reload the page.",true)}
 if(error==="no_key")return liveEnd("This browser does not turn speech into text. Open this page in Chrome to talk to me."+(refusal?" ("+refusal+")":""),true);
 if(error==="audio-capture")return liveEnd("I cannot find a microphone on this device.",true);
+if(standby){ // keep waiting for the name; slow down if the browser ends at once
+trips=Date.now()-began>3000?0:trips+1;
+if(error&&error!=="no-speech"&&error!=="aborted"&&trips>5)return liveEnd("The browser stopped turning speech into text ("+error+"). Check the connection and tap the circle.",true);
+if(!trips)return listen();
+return void setTimeout(()=>{if(live&&!rec&&$("core").dataset.state==="standby")listen()},Math.min(250*2**trips,10000))}
+if(byName()&&(!error||error==="no-speech"||error==="aborted"))return listen(); // no question came: back to waiting for the name
 if(error&&error!=="no-speech"&&error!=="aborted")return liveEnd("I could not use the microphone. Tap the circle to try again.",true);
 if(++silences>5)return liveEnd("I stopped listening. Tap the circle to go on.");
 setTimeout(()=>{if(live&&!rec&&$("core").dataset.state==="listening")listen()},250)};
-mode("listening");wait(15000);
+mode(standby?"standby":"listening");wait(standby?55000:direct&&byName()?9000:15000);
 try{r.start()}catch(e){rec=null;clearTimeout(timer);liveEnd("I could not use the microphone. Try again.",true)}}
 function paintLive(){
 const can=!!ai&&!noMic;$("live").hidden=!can;
-$("liveBtn").textContent=live?"End conversation":"Talk to Jarvis";$("liveBtn").setAttribute("aria-pressed",live);
-$("live").querySelector("span").textContent="Tap once, then just talk.";
+$("liveBtn").textContent=live?byName()?"Stop listening":"End conversation":"Talk to Jarvis";$("liveBtn").setAttribute("aria-pressed",live);
+$("live").querySelector("span").textContent=byName()?"Say “Jarvis” and your question. Nothing to tap.":"Tap once, then just talk.";
 $("mic").hidden=!ear||can;$("noai").hidden=can||!!ai&&!!ear;
 $("noai").textContent=ai?"I cannot use the microphone here. Open this page in Safari or Chrome to talk.":"I cannot answer questions in this view."}
-$("liveBtn").onclick=()=>live?liveEnd():liveStart();
+$("liveBtn").onclick=()=>{if(!live)return liveStart();stopped=true;liveEnd()};
 let left=false; // the page was hidden in the middle of a conversation
-document.addEventListener("visibilitychange",()=>{if(document.hidden){left=live;if(live)liveEnd()}else if(left&&window.JARVIS&&!live)liveStart(true)});
-const command=q=>{if(busy||!ai||!ready)return;woken=true;unlock();$("ask").value=q;ask()};
+document.addEventListener("visibilitychange",()=>{
+if(byName()&&!matchMedia("(pointer:coarse)").matches){if(!document.hidden&&!live&&!stopped)wake();return} // on a computer it keeps waiting for its name behind other windows
+if(document.hidden){left=live;if(live)liveEnd()}else if(left&&window.JARVIS&&!live)liveStart(true)});
+const command=q=>{if(busy||!ai||!ready)return;woken=true;unlock();if(byName()&&!live&&!stopped){live=true;paintLive()}$("ask").value=q;ask()};
 document.querySelectorAll("#quick button,#study button").forEach(b=>b.onclick=()=>command(b.dataset.ask));
 $("hush").onclick=hush;
 // Original start-up sound made here with oscillators: a rising sweep, then a bright chord.
@@ -606,7 +633,7 @@ let greeted=false;
 function welcome(){if(greeted)return;greeted=true;mode("speaking");if(!playSong())intro();const p=who();
 setTimeout(()=>{if(who()!==p||spoken||live||nat||$("core").dataset.state!=="speaking")return;HELLO[p]||window.JARVIS?hello():mode("idle")},2700)}
 document.addEventListener("click",e=>{if(!e.target.closest("button,a,input,select,label"))welcome()});
-$("core").onclick=()=>{if(unsaid){const text=unsaid;stopListening();unlock();return void say(text,true).then(()=>{if(live&&!unsaid)listen()})}if(live)return spoken?hush():liveEnd();if(ai&&!noMic&&ready)return liveStart();if(ear)return $("mic").onclick();if(!greeted)return welcome();hello()};
+$("core").onclick=()=>{if(unsaid){const text=unsaid;stopListening();unlock();return void say(text,true).then(()=>{if(live&&!unsaid)listen()})}if(live)return spoken?hush():$("core").dataset.state==="standby"?(unlock(),listen(false,true)):liveEnd();if(ai&&!noMic&&ready)return liveStart();if(ear)return $("mic").onclick();if(!greeted)return welcome();hello()};
 $("mic").onclick=()=>{
 unlock();
 if(ear.active()){ear.stop().then(ask).catch(()=>{});return}
