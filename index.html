@@ -556,13 +556,13 @@ if(still())busy=false}
 function stopListening(){const r=rec;rec=null;r?.abort()}
 // Standalone site: like Alexa (Frederic, 2026-12-26). It waits for its name, and what is said without the name is
 // dropped here: not shown, not kept, not sent to Claude. Only with the browser's own recognition: recording would send every sound.
-const NAME=/\b(?:j|dj|y|g|ch)[ae]r?[vb][iu]s\b[\s,.!?:]*/i,ENOUGH=/^(stop|cancel|never ?mind|nothing|be quiet|quiet|thanks|thank you|that'?s all)[\s,.!]*$/i;
+const NAME=/\b(?:(?:d?j|y|g|ch|h)[ae]r?[vb]i[sz]h?|jarv(?:es|i|ey)|travis|harvey'?s|ger?vais)\b[\s,.!?:]*/i,ENOUGH=/^(stop|cancel|never ?mind|nothing|be quiet|quiet|thanks|thank you|that'?s all)[\s,.!]*$/i;
 const byName=()=>!!window.JARVIS&&!!Recognition&&Recognition!==JARVIS.Recognition;
-let stopped=false,trips=0; // stopped: turned off by the person or by a problem; trips: recognitions in a row that ended at once
+let stopped=false,trips=0,deaf=0; // stopped: turned off by the person or by a problem; trips: recognitions in a row that ended at once; deaf: in a row without sound from the microphone
 const tabs=window.JARVIS&&window.BroadcastChannel?new BroadcastChannel("jarvis"):null; // only the last tab opened listens
 if(tabs)tabs.onmessage=()=>{if(live)liveEnd("Jarvis is listening in another tab. Tap the circle to use this one.")};
 function liveEnd(note,bad){if(bad)stopped=true;live=false;turn++;asking?.abort();stopListening();hush();busy=false;paintLive();if(note){talkNote(note,bad);if(bad)say(note,true)}}
-function liveStart(auto){stopSong();greeted=true;live=true;stopped=false;silences=trips=0;turn++;hush();unlock();talkNote("");paintLive();tabs?.postMessage(1);listen(auto===true,auto!==true)}
+function liveStart(auto){stopSong();greeted=true;live=true;stopped=false;silences=trips=deaf=0;turn++;hush();unlock();talkNote("");paintLive();tabs?.postMessage(1);listen(auto===true,auto!==true)}
 // Standalone site: once the greeting and the music end, Jarvis listens without a tap where the browser allows it.
 let woken=false,refusal=""; // refusal: what the browser said when it would not turn speech into text
 function wake(tries=0){
@@ -573,12 +573,16 @@ function listen(auto,direct){ // direct: a question is expected now, without the
 stopListening();
 const standby=byName()&&!direct,began=Date.now();let called=false;
 const r=rec=new Recognition();let text="",error="",timer;r.lang="en-US";r.interimResults=true;$("ask").value="";
-if(standby){r.continuous=true;r.maxAlternatives=4}
+// What the microphone gives is shown while he waits, so that one look tells why he does not react.
+let open=false;const ears=t=>{if(standby&&rec===r&&!called&&!$("talkNote").classList.contains("bad"))talkNote(t)};
+if(standby){r.continuous=true;r.maxAlternatives=4;if(!$("talkNote").textContent)ears("Opening the microphone…");
+r.onaudiostart=()=>{if(!open&&!/^(I hear|Heard)/.test($("talkNote").textContent))ears("Microphone on. No sound yet.");open=true};
+r.onsoundstart=()=>{open=true;ears("I hear a sound…")};r.onspeechstart=()=>{open=true;ears("I hear a voice…")}}
 // Safari may never say that the person has finished, so a pause ends the question. JARVIS.Recognition does its own timing.
 const wait=ms=>{clearTimeout(timer);if(!r.own)timer=setTimeout(()=>{if(rec!==r)return;try{r.stop?.()}catch(e){}timer=setTimeout(()=>{if(rec===r){r.onend();r.abort()}},1200)},ms)};
 r.onresult=e=>{
 if(standby){const said=Array.from(e.results,x=>(Array.from(x).find(a=>NAME.test(a.transcript))||x[0]).transcript).join(" "),at=NAME.exec(said);
-trips=0;if(!at){called=false;text="";return}
+trips=deaf=0;open=true;if(!at){called=false;text="";if($("talkNote").textContent)talkNote("Heard: “"+said.slice(-60).trim()+"”. Say “Jarvis” first.");return}
 if(!called){called=true;mode("listening");talkNote("")}
 text=said.slice(at.index+at[0].length).trim();$("ask").value=text;return wait(text?1800:1200)}
 text=Array.from(e.results,x=>x[0].transcript).join(" ").trim();$("ask").value=text;wait(1800)};
@@ -595,7 +599,8 @@ noMic=!window.JARVIS;return liveEnd("I am not allowed to use the microphone. All
 if(error==="no_key")return liveEnd("This browser does not turn speech into text. Open this page in Chrome to talk to me."+(refusal?" ("+refusal+")":""),true);
 if(error==="audio-capture")return liveEnd("I cannot find a microphone on this device.",true);
 if(standby){ // keep waiting for the name; slow down if the browser ends at once
-trips=Date.now()-began>3000?0:trips+1;
+trips=Date.now()-began>3000?0:trips+1;deaf=open?0:deaf+1;
+if(!error&&deaf>1&&Date.now()-began>20000)return liveEnd("This browser gives me no sound from the microphone. Open this page in Chrome.",true);
 if(error&&error!=="no-speech"&&error!=="aborted"&&trips>5)return liveEnd("The browser stopped turning speech into text ("+error+"). Check the connection and tap the circle.",true);
 if(!trips)return listen();
 return void setTimeout(()=>{if(live&&!rec&&$("core").dataset.state==="standby")listen()},Math.min(250*2**trips,10000))}
